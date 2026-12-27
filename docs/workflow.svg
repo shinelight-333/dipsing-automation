@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="340" viewBox="0 0 920 340" role="img" aria-labelledby="title description">
+  <title id="title">От CSV до утренней сводки в Telegram</title>
+  <desc id="description">Менеджер отправляет CSV. Python проверяет файл и считает показатели. Только при отклонениях локальная Qwen предлагает действия. Бот отвечает в том же чате.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0 0 7 3.5 0 7 1.6 3.5Z" fill="#356278"/>
+    </marker>
+    <style>
+      text {font-family:Arial,sans-serif;fill:#173649}
+      .label {font-size:21px;font-weight:700}
+      .body {font-size:18px}
+      .flow {font-size:16px;fill:#315f74}
+      .line {stroke:#356278;stroke-width:2.5;fill:none;marker-end:url(#arrow)}
+      .icon {fill:none;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+    </style>
+  </defs>
+  <rect width="920" height="340" rx="18" fill="#eff5f8"/>
+  <rect x="22" y="22" width="230" height="147" rx="14" fill="#fff" stroke="#cfdee7"/>
+  <rect x="326" y="22" width="248" height="147" rx="14" fill="#fff" stroke="#cfdee7"/>
+  <rect x="668" y="22" width="230" height="147" rx="14" fill="#e0f6ee" stroke="#addccb"/>
+  <g class="icon" stroke="#086aa5" transform="translate(43 43)">
+    <path d="M0 0h19l9 9v25H0Z M19 0v9h9 M6 16h16M6 22h16M6 28h16M13 16v12"/>
+  </g>
+  <text class="label" x="83" y="68">Telegram</text>
+  <g class="body">
+    <text x="42" y="111">Менеджер отправляет</text>
+    <text x="42" y="136">sales.csv за три дня</text>
+  </g>
+  <path class="line" d="M253 96H321"/>
+  <text class="flow" x="289" y="83" text-anchor="middle">CSV</text>
+  <g class="icon" stroke="#086aa5" transform="translate(348 44)">
+    <rect width="28" height="33" rx="4"/>
+    <path d="M6 6h16v6H6ZM7 19h1m6 0h1m6 0h1M7 26h1m6 0h1m6 0h1"/>
+  </g>
+  <text class="label" x="388" y="68">Python</text>
+  <g class="body">
+    <text x="346" y="111">Проверяет данные</text>
+    <text x="346" y="136">и считает показатели</text>
+  </g>
+  <path class="line" d="M575 96H663"/>
+  <g class="flow" text-anchor="middle">
+    <text x="621" y="63">Коды</text>
+    <text x="621" y="82">сигналов</text>
+  </g>
+  <g class="icon" stroke="#087457" transform="translate(688 45)">
+    <rect x="3" y="3" width="26" height="26" rx="5"/>
+    <path d="M10 0v3m12-3v3M10 29v4m12-4v4M0 10h3m-3 12h3m26-12h4m-4 12h4M10 16l4 4 8-9"/>
+  </g>
+  <text class="label" x="732" y="68">Qwen2.5</text>
+  <g class="body">
+    <text x="688" y="111">Локально предлагает</text>
+    <text x="688" y="136">следующие шаги</text>
+  </g>
+  <path class="line" d="M450 169v60"/>
+  <path class="line" d="M783 169v60"/>
+  <text class="flow" x="435" y="205" text-anchor="end">Отклонений нет · без вызова модели</text>
+  <text class="flow" x="768" y="205" text-anchor="end">Есть отклонения · с советами</text>
+  <rect x="22" y="234" width="876" height="84" rx="14" fill="#14364b"/>
+  <path class="icon" stroke="#7ee2c1" d="M47 259h34v23H62l-10 8v-8h-5ZM54 267h20m-20 7h12"/>
+  <text class="label" x="100" y="269" style="fill:white">Одно сообщение в исходном чате Telegram</text>
+  <text class="body" x="100" y="296" style="fill:#d9ecf4">По проблемным товарам — артикулы, цифры и действия. Если сигналов нет — итог проверки.</text>
+</svg>
