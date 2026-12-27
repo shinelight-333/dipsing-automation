@@ -108,7 +108,9 @@ def signals(first: Sales, second: Sales, last: Sales) -> dict[str, str]:
     # Сравниваем до округления. Равенство порогу не считается отклонением.
     if prior and 20 * last.orders < 7 * prior:
         drop = 100 - Decimal(200 * last.orders) / prior
-        result["drop"] = (f"падение заказов на {ratio(drop, 30, '>')}% "
+        # При ненулевых заказах округление не должно превращать спад в полный.
+        percent = ">99,99" if last.orders and drop > Decimal("99.99") else ratio(drop, 30, ">")
+        result["drop"] = (f"падение заказов на {percent}% "
                           f"({last.orders} шт. при среднем {number(Decimal(prior) / 2)})")
     if last.revenue:
         if last.ad_spend * 100 > last.revenue * 15:

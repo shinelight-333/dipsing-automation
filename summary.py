@@ -5,6 +5,7 @@ import logging
 import re
 import sys
 from functools import cache
+from itertools import permutations
 from pathlib import Path
 from time import perf_counter
 
@@ -18,17 +19,17 @@ FALLBACK_NOTE = "* Совет по правилам без ИИ."
 TOO_LONG = "Сводка не помещается в одно сообщение. Разделите CSV по товарам, сохранив все три дня."
 
 
-def fallback(issues: dict[str, str]) -> str:
+def fallback(issues: dict[str, str], *, compact: bool = False) -> str:
     steps = []
     if "empty" in issues or "low" in issues:
-        steps.append("срок ближайшей поставки")
+        steps.append("срок поставки" if compact else "срок ближайшей поставки")
     if "ads" in issues:
-        steps.append("ставки и целевую ДРР")
+        steps.append("ставки и ДРР" if compact else "ставки и целевую ДРР")
     if "no_revenue" in issues:
-        steps.append("расходы кампании и учёт выручки")
+        steps.append("расходы и выручку" if compact else "расходы кампании и учёт выручки")
     if "drop" in issues:
-        steps.append("цену и трафик карточки" if "empty" in issues
-                     else "наличие, цену и трафик карточки")
+        checks = "цену и трафик" if "empty" in issues else "наличие, цену и трафик"
+        steps.append(checks if compact else checks + " карточки")
     return "Проверьте " + ", ".join(steps) + "."
 
 
@@ -72,36 +73,44 @@ def recommend(groups: dict) -> dict[str, str]:
     return actions
 
 
-def valid_action(text: str, issues: dict) -> bool:
-    if not isinstance(text, str) or len(text) > 120 or not re.fullmatch(
-        r"(?:Проверьте|Сверьте|Сравните|Уточните) [А-Яа-яЁё ,«»\-–—]+\.", text
-    ):
+def valid_action(text: str | None, issues: dict) -> bool:
+    if not isinstance(text, str) or len(text) > 120 or not issues:
         return False
-    # Отсекаем перепутанные товары и советы, пропускающие один из сигналов.
-    keywords = {
-        "drop": ("цен", "трафик"),
-        "ads": ("став", "дрр"),
-        "no_revenue": ("расход", "выруч"),
-        "empty": ("постав",),
-        "low": ("постав",),
+    # У товара до трёх сигналов. Каждую проверку разрешаем ровно один раз,
+    # в любом порядке, без произвольного текста до или после неё.
+    stock = r"срок (?:ближайшей )?поставки"
+    availability = "" if "empty" in issues else "наличие, "
+    checks = {
+        "low": stock,
+        "empty": rf"(?:{stock}|возможность ускорить поставку)",
+        "drop": availability + r"цену(?: и |, )трафик(?: карточки)?",
+        "ads": r"ставки и (?:(?:допустимую|целевую) )?ДРР(?: товара)?",
+        "no_revenue": r"расходы (?:кампании|на рекламу) и уч[её]т выручки",
     }
-    advice = text.lower()
-    if "empty" in issues and "налич" in advice:
-        return False
-    if "drop" in issues and "empty" not in issues and "налич" not in advice:
-        return False
-    return all(word in advice for key in issues for word in keywords[key])
+    verb = r"(?:Проверьте|Сверьте|Сравните|Уточните) "
+    separator = rf", (?:{verb.lower()})?"
+    return any(re.fullmatch(verb + separator.join(order) + r"\.", text)
+               for order in permutations(checks[key] for key in issues))
 
 
-def render(report: Report, actions: dict) -> str:
+def render(report: Report, actions: dict | None, *, compact: bool = False) -> str:
+    """Без словаря советов считаем только обязательную часть сообщения."""
     lines = [f"Сводка за {report.day:%d.%m.%Y}"]
     used_rules = False
     for i, (sku, issues) in enumerate(report.issues.items()):
+        facts = f"• {sku} — {', '.join(issues.values())}."
+        if actions is None:
+            lines.append(facts)
+            continue
         action = actions.get(f"item_{i}")
         if not valid_action(action, issues):
-            used_rules = True
-            action = "* " + fallback(issues)
-        lines.append(f"• {sku} — {', '.join(issues.values())}.\n{action}")
+            action = None
+        if compact or action is None:
+            alternative = "* " + fallback(issues, compact=compact)
+            if action is None or len(alternative) < len(action):
+                action = alternative
+                used_rules = True
+        lines.append(f"{facts}\n{action}")
     if used_rules:
         lines.append(FALLBACK_NOTE)
     return "\n\n".join(lines)
@@ -123,8 +132,8 @@ def summarize(report: Report) -> str:
         LOG.info("Отклонений нет, локальная модель не вызывалась.")
         return f"Проверено {n} {noun}. Отклонений по заданным правилам не обнаружено"
 
-    backup = render(report, {})
-    if not fits(backup):
+    # Если даже артикулы и расчёты не помещаются, модель уже не поможет.
+    if not fits(render(report, None)):
         return TOO_LONG
     # Модель получает только коды сигналов. Ни артикулов, ни чисел из CSV.
     groups = {f"item_{i}": list(issues) for i, issues in enumerate(report.issues.values())}
@@ -132,9 +141,17 @@ def summarize(report: Report) -> str:
         actions = recommend(groups)
     except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, IndexError, MemoryError) as exc:
         LOG.warning("Не удалось получить советы модели (%s). Использованы правила.", exc)
+        actions = {}
+    else:
+        message = render(report, actions)
+        if fits(message):
+            return message
+
+    backup = render(report, {})
+    if fits(backup):
         return backup
-    message = render(report, actions)
-    return message if fits(message) else backup
+    compact = render(report, actions, compact=True)
+    return compact if fits(compact) else TOO_LONG
 
 
 if __name__ == "__main__":

@@ -7,8 +7,8 @@ from telegram import Bot, Update
 from telegram.error import TelegramError
 
 from bot import handle, main
-from sales import MAX_BYTES
-from summary import FALLBACK_NOTE, PROMPT, TOO_LONG
+from sales import MAX_BYTES, analyze
+from summary import FALLBACK_NOTE, MAX_MESSAGE, PROMPT, TOO_LONG, fits, render
 from test_sales import HEADER, SAMPLE, rows
 
 
@@ -25,6 +25,11 @@ def response(actions):
         "choices": [{"message": {"content": json.dumps(actions)}}],
         "usage": {"prompt_tokens": 100, "completion_tokens": 10},
     }
+
+
+def long_report(width=40):
+    return (HEADER + "".join(rows(sku=str(i).zfill(width), last="6,100,20,1")
+                             for i in range(15))).encode()
 
 
 class BotTests(unittest.IsolatedAsyncioTestCase):
@@ -80,6 +85,37 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(text.count("•"), 1)
         for part in ("40%", "20%", "запас", action):
             self.assertIn(part, text)
+
+    async def test_reject_unrelated_or_extra_instructions(self):
+        for unsafe in ("Сверьте поставку и ДРР.",
+                       "Проверьте ставку и ДРР, срочно остановите рекламу.",
+                       "Сверьте ставки и целевую ДРР, повысьте цену."):
+            with self.subTest(advice=unsafe):
+                self.generate.return_value = response({
+                    "item_0": "Уточните срок поставки.",
+                    "item_1": "Проверьте наличие, цену и трафик карточки.",
+                    "item_2": unsafe,
+                })
+                text = await self.reply(incoming(SAMPLE))
+                self.assertNotIn(unsafe, text)
+                self.assertIn("* Проверьте ставки и целевую ДРР.", text)
+                self.assertEqual(text.count("* "), 2)  # Один совет и пояснение.
+                self.assertIn(FALLBACK_NOTE, text)
+
+    async def test_advice_must_cover_all_signals(self):
+        data = (HEADER + rows(last="0,0,120,0")).encode()
+        good = ("Проверьте расходы на рекламу и учёт выручки, уточните срок поставки, "
+                "проверьте цену и трафик карточки.")
+        self.generate.return_value = response({"item_0": good})
+        self.assertIn(good, await self.reply(incoming(data)))
+        for advice in ("Уточните срок поставки, проверьте цену и трафик карточки.",
+                       good.replace("цену", "наличие, цену")):
+            with self.subTest(advice=advice):
+                self.generate.return_value = response({"item_0": advice})
+                text = await self.reply(incoming(data))
+                self.assertIn(FALLBACK_NOTE, text)
+                self.assertNotIn("наличие", text)
+                self.assertIn("учёт выручки", text)
 
     async def test_no_signals(self):
         for count, noun in [(1, "товар"), (2, "товара"), (15, "товаров")]:
@@ -145,6 +181,65 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(FALLBACK_NOTE, text)
         self.assertEqual(text.count("•"), 3)
         self.assertIn("Проверьте срок ближайшей поставки.", text)
+
+    async def test_short_model_advice_fits_when_full_backup_does_not(self):
+        data = long_report()
+        self.assertFalse(fits(render(analyze(data), {})))
+        action = "Проверьте срок поставки, наличие, цену, трафик, ставки и ДРР."
+        self.generate.return_value = response({f"item_{i}": action for i in range(15)})
+        text = await self.reply(incoming(data))
+        self.generate.assert_called_once()
+        self.assertTrue(fits(text))
+        self.assertEqual(text.count(action), 15)
+        self.assertNotIn(FALLBACK_NOTE, text)
+
+    async def test_compact_backup_preserves_every_sku_and_signal(self):
+        self.loader.side_effect = FileNotFoundError("missing")
+        with self.assertLogs("summary", "WARNING"):
+            text = await self.reply(incoming(long_report()))
+        self.assertTrue(fits(text))
+        self.assertIn(FALLBACK_NOTE, text)
+        items = text.split("•")[1:]
+        self.assertEqual(len(items), 15)
+        for i, item in enumerate(items):
+            for part in (str(i).zfill(40), "40%", "ДРР 20%", "запас", "* ",
+                         "поставк", "цену", "ставки"):
+                self.assertIn(part, item)
+
+    async def test_oversize_model_reply_uses_fitting_backup(self):
+        action = ("Уточните срок ближайшей поставки, проверьте наличие, цену и трафик "
+                  "карточки, сверьте ставки и допустимую ДРР товара.")
+        self.generate.return_value = response({f"item_{i}": action for i in range(15)})
+        data = long_report(width=35)
+        report = analyze(data)
+        self.assertTrue(fits(render(report, {})))
+        self.assertFalse(fits(render(report, {f"item_{i}": action for i in range(15)})))
+        self.assertEqual(await self.reply(incoming(data)), render(report, {}))
+
+    async def test_only_mixed_compact_reply_fits(self):
+        data = long_report(width=68)
+        report = analyze(data)
+        short = "Проверьте срок поставки, наличие, цену, трафик, ставки и ДРР."
+        actions = {f"item_{i}": short for i in range(14)}
+        actions["item_14"] = "Уточните срок поставки."
+        self.assertFalse(fits(render(report, actions)))
+        self.assertFalse(fits(render(report, {}, compact=True)))
+        self.generate.return_value = response(actions)
+        text = await self.reply(incoming(data))
+        self.assertTrue(fits(text))
+        self.assertEqual(text.count(short), 14)
+        self.assertEqual(text.count("•"), 15)
+        self.assertIn(FALLBACK_NOTE, text)
+
+    async def test_no_truncation_when_even_compact_backup_is_too_long(self):
+        data = long_report(width=80)
+        self.loader.side_effect = FileNotFoundError("missing")
+        with self.assertLogs("summary", "WARNING"):
+            self.assertEqual(await self.reply(incoming(data)), TOO_LONG)
+
+    def test_utf16_message_boundary(self):
+        self.assertTrue(fits("я" * (MAX_MESSAGE - 2) + "📦"))
+        self.assertFalse(fits("я" * (MAX_MESSAGE - 1) + "📦"))
 
     async def test_oversize_summary(self):
         data = HEADER + "".join(rows(sku=str(i), last="6,100,20,0") for i in range(60))

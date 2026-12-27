@@ -36,6 +36,14 @@ class SalesTests(unittest.TestCase):
         self.assertEqual(set(report.issues["A"]), {"drop", "ads", "low"})
         self.assertIn(">15%", report.issues["A"]["ads"])
 
+    def test_only_zero_orders_mean_a_complete_drop(self):
+        baseline = "50000,100,10,500000"
+        for orders, expected in [(0, "100%"), (1, ">99,99%"), (5, "99,99%")]:
+            with self.subTest(orders=orders):
+                data = HEADER + rows(baseline, baseline, f"{orders},100,10,500000")
+                drop = analyze(data.encode()).issues["A"]["drop"]
+                self.assertIn(f"на {expected} ({orders} шт.", drop)
+
     def test_zero_denominators(self):
         zero = "0,0,0,0"
         for last, expected in [

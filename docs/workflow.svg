@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="920" height="340" viewBox="0 0 920 340" role="img" aria-labelledby="title description">
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="410" viewBox="0 0 920 410" role="img" aria-labelledby="title description">
   <title id="title">От CSV до утренней сводки в Telegram</title>
-  <desc id="description">Менеджер отправляет CSV. Python проверяет файл и считает показатели. Только при отклонениях локальная Qwen предлагает действия. Бот отвечает в том же чате.</desc>
+  <desc id="description">Менеджер отправляет CSV. Python проверяет файл и считает показатели. Если есть отклонения, Qwen получает их коды. Python проверяет советы и при необходимости заменяет их подсказками по правилам. Сводка остаётся в истории исходного чата Telegram.</desc>
   <defs>
     <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
       <path d="M0 0 7 3.5 0 7 1.6 3.5Z" fill="#356278"/>
@@ -14,7 +14,7 @@
       .icon {fill:none;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
     </style>
   </defs>
-  <rect width="920" height="340" rx="18" fill="#eff5f8"/>
+  <rect width="920" height="410" rx="18" fill="#eff5f8"/>
   <rect x="22" y="22" width="230" height="147" rx="14" fill="#fff" stroke="#cfdee7"/>
   <rect x="326" y="22" width="248" height="147" rx="14" fill="#fff" stroke="#cfdee7"/>
   <rect x="668" y="22" width="230" height="147" rx="14" fill="#e0f6ee" stroke="#addccb"/>
@@ -39,8 +39,8 @@
   </g>
   <path class="line" d="M575 96H663"/>
   <g class="flow" text-anchor="middle">
-    <text x="621" y="63">Коды</text>
-    <text x="621" y="82">сигналов</text>
+    <text x="621" y="63">Есть</text>
+    <text x="621" y="82">сигналы</text>
   </g>
   <g class="icon" stroke="#087457" transform="translate(688 45)">
     <rect x="3" y="3" width="26" height="26" rx="5"/>
@@ -48,15 +48,21 @@
   </g>
   <text class="label" x="732" y="68">Qwen2.5</text>
   <g class="body">
-    <text x="688" y="111">Локально предлагает</text>
-    <text x="688" y="136">следующие шаги</text>
+    <text x="688" y="111">По кодам сигналов</text>
+    <text x="688" y="136">предлагает действия</text>
   </g>
-  <path class="line" d="M450 169v60"/>
-  <path class="line" d="M783 169v60"/>
-  <text class="flow" x="435" y="205" text-anchor="end">Отклонений нет · без вызова модели</text>
-  <text class="flow" x="768" y="205" text-anchor="end">Есть отклонения · с советами</text>
-  <rect x="22" y="234" width="876" height="84" rx="14" fill="#14364b"/>
-  <path class="icon" stroke="#7ee2c1" d="M47 259h34v23H62l-10 8v-8h-5ZM54 267h20m-20 7h12"/>
-  <text class="label" x="100" y="269" style="fill:white">Одно сообщение в исходном чате Telegram</text>
-  <text class="body" x="100" y="296" style="fill:#d9ecf4">По проблемным товарам — артикулы, цифры и действия. Если сигналов нет — итог проверки.</text>
+  <path class="line" d="M450 169v122"/>
+  <g text-anchor="end">
+    <text class="label" x="425" y="225">Отклонений нет</text>
+    <text class="body" x="425" y="251">Сразу сообщаем число проверенных товаров</text>
+  </g>
+  <path class="line" d="M783 169v22"/>
+  <rect x="496" y="196" width="402" height="73" rx="12" fill="#fff" stroke="#cfdee7"/>
+  <text class="label" x="515" y="226">Python проверяет советы</text>
+  <text class="flow" x="515" y="251">При сбое или ошибке даёт совет по правилам</text>
+  <path class="line" d="M783 269v22"/>
+  <rect x="22" y="296" width="876" height="92" rx="14" fill="#14364b"/>
+  <path class="icon" stroke="#7ee2c1" d="M47 325h34v23H62l-10 8v-8h-5ZM54 333h20m-20 7h12"/>
+  <text class="label" x="100" y="335" style="fill:white">Сводка остаётся в истории исходного чата Telegram</text>
+  <text class="body" x="100" y="363" style="fill:#d9ecf4">В одном сообщении — артикулы, цифры и действия или итог проверки без отклонений.</text>
 </svg>
