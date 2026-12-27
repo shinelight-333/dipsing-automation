@@ -1,0 +1,143 @@
+import json
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+import httpx
+from telegram import Bot, Update
+from telegram.error import TelegramError
+
+from bot import handle
+from sales import MAX_BYTES
+from summary import FALLBACK_NOTE, PROMPT, TOO_LONG
+from test_sales import HEADER, SAMPLE, rows
+
+
+def incoming(data):
+    remote = SimpleNamespace(download_as_bytearray=AsyncMock(return_value=bytearray(data)))
+    doc = SimpleNamespace(file_name="sales.CSV", file_size=len(data),
+                          get_file=AsyncMock(return_value=remote))
+    message = SimpleNamespace(document=doc, reply_text=AsyncMock())
+    return SimpleNamespace(message=message)
+
+
+def response(actions):
+    return httpx.Response(200, request=httpx.Request("POST", "https://example.invalid"), json={
+        "status": "completed",
+        "output": [
+            {"type": "reasoning"},
+            {"type": "message", "content": [
+                {"type": "output_text", "text": json.dumps(actions)},
+            ]},
+        ],
+        "usage": {"input_tokens": 100, "input_tokens_details": {"cached_tokens": 20},
+                  "output_tokens": 10},
+    })
+
+
+class BotTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.ctx = SimpleNamespace(bot_data={"api_key": "test-key"})
+        mock = patch("summary.httpx.AsyncClient")
+        client = mock.start().return_value.__aenter__.return_value
+        self.post = client.post = AsyncMock()
+        self.addCleanup(mock.stop)
+
+    async def reply(self, update):
+        await handle(update, self.ctx)
+        update.message.reply_text.assert_awaited_once()
+        return update.message.reply_text.await_args.args[0]
+
+    async def test_sample(self):
+        actions = {
+            "item_2": "Сверьте ставки и допустимую ДРР.",
+            "item_0": "Уточните срок ближайшей поставки.",
+            "item_1": "Проверьте наличие, цену и трафик карточки.",
+        }
+        self.post.return_value = response(actions)
+        with self.assertLogs("summary", "INFO") as logs:
+            text = await self.reply(incoming(SAMPLE))
+        self.assertIn("$0.00004050", str(logs.output))
+        self.post.assert_awaited_once()
+        body = self.post.await_args.kwargs["json"]
+        self.assertEqual(body["instructions"], PROMPT)
+        self.assertFalse(body["store"])
+        self.assertEqual(list(json.loads(body["input"])), ["item_0", "item_1", "item_2"])
+        self.assertEqual(text.count("•"), 3)
+        self.assertIn("03.12.2026", text)
+        self.assertNotIn(FALLBACK_NOTE, text)
+        for i, sku in enumerate(("LAMP-01", "TOWEL-03", "PILLOW-06")):
+            self.assertNotIn(sku, body["input"])
+            item = text.split("•")[i+1]
+            self.assertIn(sku, item)
+            self.assertIn(actions[f"item_{i}"], item)
+
+    async def test_multiple_signals_one_action(self):
+        action = "Уточните срок поставки, проверьте цену, трафик, ставки и ДРР."
+        self.post.return_value = response({"item_0": action})
+        text = await self.reply(incoming((HEADER + rows(last="6,100,20,1")).encode()))
+        self.assertEqual(text.count("•"), 1)
+        for part in ("40%", "20%", "запас", action):
+            self.assertIn(part, text)
+
+    async def test_no_signals(self):
+        for count, noun in [(1, "товар"), (2, "товара"), (15, "товаров")]:
+            data = HEADER + "".join(rows(sku=str(i)) for i in range(count))
+            text = await self.reply(incoming(data.encode()))
+            self.assertEqual(text, f"Проверено {count} {noun}. Отклонений по заданным правилам не обнаружено")
+        self.post.assert_not_awaited()
+
+    async def test_telegram_chat_and_document(self):
+        bot = Mock(spec=Bot)
+        bot.get_file.return_value.download_as_bytearray = AsyncMock(
+            return_value=bytearray((HEADER + rows()).encode()))
+        update = Update.de_json({"update_id": 1, "message": {
+            "message_id": 2, "date": 1700000000,
+            "chat": {"id": 123, "type": "private"},
+            "from": {"id": 123, "is_bot": False, "first_name": "Test"},
+            "document": {"file_id": "file", "file_unique_id": "unique",
+                         "file_name": "sales.csv"},
+        }}, bot)
+        self.ctx.bot_data["allowed_user"] = "321"
+        await handle(update, self.ctx)
+        bot.get_file.assert_not_awaited()
+        self.ctx.bot_data["allowed_user"] = "123"
+        await handle(update, self.ctx)
+        bot.get_file.assert_awaited_once()
+        bot.send_message.assert_awaited_once()
+        self.assertEqual(bot.send_message.await_args.kwargs["chat_id"], 123)
+        self.post.assert_not_awaited()
+
+    async def test_invalid_uploads(self):
+        self.assertIn("заголовки", await self.reply(incoming(b"date")))
+        update = incoming(SAMPLE)
+        update.message.document.file_name = "sales.xlsx"
+        self.assertIn(".csv", await self.reply(update))
+        update = incoming(SAMPLE)
+        update.message.document.file_size = MAX_BYTES + 1
+        self.assertIn("1 МБ", await self.reply(update))
+        update.message.document.get_file.assert_not_awaited()
+        update = incoming(SAMPLE)
+        update.message.document.get_file.side_effect = TelegramError("unavailable")
+        self.assertIn("скачать", await self.reply(update))
+        self.post.assert_not_awaited()
+
+    async def test_broken_or_unreliable_ai(self):
+        data = (HEADER + rows(last="10,100,20,90")).encode()
+        self.post.side_effect = [
+            httpx.ReadTimeout("timeout"), response({}), response({"item_0": "Убыток 50%."}),
+            response({"item_0": "Проверьте срок поставки."}),
+            httpx.Response(429, request=httpx.Request("POST", "https://example.invalid")),
+        ]
+        with self.assertLogs("summary", "WARNING"):
+            for _ in range(5):
+                text = await self.reply(incoming(data))
+                self.assertIn("ДРР 20%", text)
+                self.assertIn("Проверьте ставки", text)
+                self.assertIn(FALLBACK_NOTE, text)
+                self.assertNotIn("50%", text)
+
+    async def test_oversize_summary(self):
+        data = HEADER + "".join(rows(sku=str(i), last="6,100,20,0") for i in range(60))
+        self.assertEqual(await self.reply(incoming(data.encode())), TOO_LONG)
+        self.post.assert_not_awaited()
