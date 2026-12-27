@@ -6,3 +6,9 @@ __pycache__/
 *.log
 models/
 *.gguf
+
+# Локальные рабочие материалы
+/AGENTS.md
+/PLAN.md
+/docs/screencast.md
+/screenshots/
