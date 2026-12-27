@@ -1,17 +1,18 @@
-"""Один запрос к OpenAI на весь отчёт с отклонениями."""
+"""Локальная сводка через llama.cpp. Запуск без Telegram — python summary.py."""
 
 import json
 import logging
 import re
+import sys
+from functools import cache
 from pathlib import Path
+from time import perf_counter
 
-import httpx
-
-from sales import Report
+from download_model import MODEL
+from sales import CsvError, Report, analyze
 
 LOG = logging.getLogger(__name__)
 PROMPT = Path(__file__).with_name("prompt.txt").read_text(encoding="utf-8")
-MODEL = "gpt-5-mini"
 MAX_MESSAGE = 4096
 FALLBACK_NOTE = "* Совет по правилам без ИИ."
 TOO_LONG = "Сводка не помещается в одно сообщение. Разделите CSV по товарам, сохранив все три дня."
@@ -31,55 +32,44 @@ def fallback(issues: dict[str, str]) -> str:
     return "Проверьте " + ", ".join(steps) + "."
 
 
-def log_usage(usage: dict | None) -> None:
-    if not usage:
-        LOG.info("OpenAI не вернул данные о расходе.")
-        return
-    inputs = usage["input_tokens"]
-    cached = (usage.get("input_tokens_details") or {}).get("cached_tokens", 0)
-    outputs = usage["output_tokens"]
-    # Стандартный тариф GPT-5 mini за 1 млн токенов. Это оценка, а не счёт.
-    cost = ((inputs - cached) * 0.25 + cached * 0.025 + outputs * 2) / 1_000_000
-    LOG.info("%s: вход %d, из кеша %d, выход %d, оценка $%.8f",
-             MODEL, inputs, cached, outputs, cost)
+@cache
+def load_model():
+    if not MODEL.is_file():
+        raise FileNotFoundError("Запустите download_model.py")
+    # Импорт и загрузка весов только при первом отчёте с отклонениями.
+    from llama_cpp import Llama
+
+    return Llama(model_path=str(MODEL), n_ctx=4096, n_threads=4, n_threads_batch=4,
+                 n_gpu_layers=0, chat_format="chatml", verbose=False)
 
 
-async def recommend(groups: dict, api_key: str) -> dict[str, str]:
+def recommend(groups: dict) -> dict[str, str]:
+    started = perf_counter()
+    model = load_model()
     schema = {
         "type": "object",
         "properties": {key: {"type": "string"} for key in groups},
         "required": list(groups),
         "additionalProperties": False,
     }
-    payload = {
-        "model": MODEL,
-        "store": False,
-        "reasoning": {"effort": "low"},
-        "instructions": PROMPT,
-        "input": json.dumps(groups, ensure_ascii=False),
-        "text": {"format": {"type": "json_schema", "name": "actions",
-                            "strict": True, "schema": schema}},
-        "max_output_tokens": 4096,
-    }
-    async with httpx.AsyncClient(timeout=45) as client:
-        response = await client.post(
-            "https://api.openai.com/v1/responses",
-            headers={"Authorization": f"Bearer {api_key}"},
-            json=payload,
-        )
-        response.raise_for_status()
-        body = response.json()
-    log_usage(body.get("usage"))
-    if body.get("status") != "completed":
-        raise ValueError("Incomplete response")
-    for item in body["output"]:
-        if item["type"] == "message":
-            for part in item["content"]:
-                if part["type"] == "output_text":
-                    actions = json.loads(part["text"])
-                    if isinstance(actions, dict) and actions.keys() == groups.keys():
-                        return actions
-    raise ValueError("Missing or mismatched actions")
+    result = model.create_chat_completion(
+        messages=[
+            {"role": "system", "content": PROMPT},
+            {"role": "user", "content": "\n".join(
+                f"{key}: {', '.join(issues)}" for key, issues in groups.items()
+            )},
+        ],
+        response_format={"type": "json_object", "schema": schema},
+        temperature=0,
+        max_tokens=min(100 * len(groups) + 32, 1800),
+    )
+    LOG.info("Qwen2.5 1.5B · %.2f с · %d входных и %d выходных токенов",
+             perf_counter() - started, result["usage"]["prompt_tokens"],
+             result["usage"]["completion_tokens"])
+    actions = json.loads(result["choices"][0]["message"]["content"])
+    if not isinstance(actions, dict) or actions.keys() != groups.keys():
+        raise ValueError("Неверный список товаров")
+    return actions
 
 
 def valid_action(text: str, issues: dict) -> bool:
@@ -95,7 +85,12 @@ def valid_action(text: str, issues: dict) -> bool:
         "empty": ("постав",),
         "low": ("постав",),
     }
-    return all(word in text.lower() for key in issues for word in keywords[key])
+    advice = text.lower()
+    if "empty" in issues and "налич" in advice:
+        return False
+    if "drop" in issues and "empty" not in issues and "налич" not in advice:
+        return False
+    return all(word in advice for key in issues for word in keywords[key])
 
 
 def render(report: Report, actions: dict) -> str:
@@ -116,7 +111,7 @@ def fits(message: str) -> bool:
     return len(message.encode("utf-16-le")) // 2 <= MAX_MESSAGE
 
 
-async def summarize(report: Report, api_key: str) -> str:
+def summarize(report: Report) -> str:
     if not report.issues:
         n = report.count
         noun = "товаров"
@@ -125,21 +120,29 @@ async def summarize(report: Report, api_key: str) -> str:
                 noun = "товар"
             elif 2 <= n % 10 <= 4:
                 noun = "товара"
-        LOG.info("Отклонений нет, OpenAI не вызывался.")
+        LOG.info("Отклонений нет, локальная модель не вызывалась.")
         return f"Проверено {n} {noun}. Отклонений по заданным правилам не обнаружено"
 
     backup = render(report, {})
     if not fits(backup):
         return TOO_LONG
-    # Артикулы и прочие пользовательские поля остаются в Python.
-    groups = {f"item_{i}": issues for i, issues in enumerate(report.issues.values())}
+    # Модель получает только коды сигналов. Ни артикулов, ни чисел из CSV.
+    groups = {f"item_{i}": list(issues) for i, issues in enumerate(report.issues.values())}
     try:
-        actions = await recommend(groups, api_key)
-    except httpx.HTTPStatusError as exc:
-        LOG.warning("OpenAI HTTP %d. Использованы правила.", exc.response.status_code)
-        return backup
-    except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError) as exc:
-        LOG.warning("Ошибка OpenAI (%s). Использованы правила.", type(exc).__name__)
+        actions = recommend(groups)
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, IndexError, MemoryError) as exc:
+        LOG.warning("Не удалось получить советы модели (%s). Использованы правила.", exc)
         return backup
     message = render(report, actions)
     return message if fits(message) else backup
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent / "data" / "sales.csv"
+    start = perf_counter()
+    try:
+        print(summarize(analyze(path.read_bytes())))
+    except (OSError, CsvError) as error:
+        raise SystemExit(str(error)) from None
+    LOG.info("Время обработки CSV %.2f с", perf_counter() - start)

@@ -1,2 +1,2 @@
 python-telegram-bot==22.8
-httpx==0.28.1
+llama-cpp-python @ https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.19/llama_cpp_python-0.3.19-cp312-cp312-win_amd64.whl

@@ -3,11 +3,10 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-import httpx
 from telegram import Bot, Update
 from telegram.error import TelegramError
 
-from bot import handle
+from bot import handle, main
 from sales import MAX_BYTES
 from summary import FALLBACK_NOTE, PROMPT, TOO_LONG
 from test_sales import HEADER, SAMPLE, rows
@@ -22,26 +21,27 @@ def incoming(data):
 
 
 def response(actions):
-    return httpx.Response(200, request=httpx.Request("POST", "https://example.invalid"), json={
-        "status": "completed",
-        "output": [
-            {"type": "reasoning"},
-            {"type": "message", "content": [
-                {"type": "output_text", "text": json.dumps(actions)},
-            ]},
-        ],
-        "usage": {"input_tokens": 100, "input_tokens_details": {"cached_tokens": 20},
-                  "output_tokens": 10},
-    })
+    return {
+        "choices": [{"message": {"content": json.dumps(actions)}}],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 10},
+    }
 
 
 class BotTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.ctx = SimpleNamespace(bot_data={"api_key": "test-key"})
-        mock = patch("summary.httpx.AsyncClient")
-        client = mock.start().return_value.__aenter__.return_value
-        self.post = client.post = AsyncMock()
+        self.ctx = SimpleNamespace(bot_data={})
+        mock = patch("summary.load_model")
+        self.loader = mock.start()
+        self.generate = self.loader.return_value.create_chat_completion
         self.addCleanup(mock.stop)
+
+    def test_only_telegram_token_required(self):
+        with patch.dict("os.environ", {"TELEGRAM_BOT_TOKEN": "dummy"}, clear=True), \
+                patch("bot.Application.builder") as builder:
+            main()
+            builder.return_value.token.assert_called_once_with("dummy")
+            app = builder.return_value.token.return_value.post_init.return_value.build.return_value
+            app.run_polling.assert_called_once_with(allowed_updates=["message"])
 
     async def reply(self, update):
         await handle(update, self.ctx)
@@ -54,27 +54,28 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             "item_0": "Уточните срок ближайшей поставки.",
             "item_1": "Проверьте наличие, цену и трафик карточки.",
         }
-        self.post.return_value = response(actions)
+        self.generate.return_value = response(actions)
         with self.assertLogs("summary", "INFO") as logs:
             text = await self.reply(incoming(SAMPLE))
-        self.assertIn("$0.00004050", str(logs.output))
-        self.post.assert_awaited_once()
-        body = self.post.await_args.kwargs["json"]
-        self.assertEqual(body["instructions"], PROMPT)
-        self.assertFalse(body["store"])
-        self.assertEqual(list(json.loads(body["input"])), ["item_0", "item_1", "item_2"])
+        self.assertIn("100 входных и 10 выходных", str(logs.output))
+        self.generate.assert_called_once()
+        body = self.generate.call_args.kwargs
+        self.assertEqual(body["messages"][0]["content"], PROMPT)
+        prompt_data = body["messages"][1]["content"]
+        self.assertEqual(prompt_data.splitlines(), ["item_0: low", "item_1: drop", "item_2: ads"])
+        self.assertEqual(body["response_format"]["schema"]["required"], sorted(actions))
         self.assertEqual(text.count("•"), 3)
         self.assertIn("03.12.2026", text)
         self.assertNotIn(FALLBACK_NOTE, text)
         for i, sku in enumerate(("LAMP-01", "TOWEL-03", "PILLOW-06")):
-            self.assertNotIn(sku, body["input"])
+            self.assertNotIn(sku, prompt_data)
             item = text.split("•")[i+1]
             self.assertIn(sku, item)
             self.assertIn(actions[f"item_{i}"], item)
 
     async def test_multiple_signals_one_action(self):
-        action = "Уточните срок поставки, проверьте цену, трафик, ставки и ДРР."
-        self.post.return_value = response({"item_0": action})
+        action = "Уточните срок поставки, проверьте наличие, цену, трафик, ставки и ДРР."
+        self.generate.return_value = response({"item_0": action})
         text = await self.reply(incoming((HEADER + rows(last="6,100,20,1")).encode()))
         self.assertEqual(text.count("•"), 1)
         for part in ("40%", "20%", "запас", action):
@@ -85,7 +86,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             data = HEADER + "".join(rows(sku=str(i)) for i in range(count))
             text = await self.reply(incoming(data.encode()))
             self.assertEqual(text, f"Проверено {count} {noun}. Отклонений по заданным правилам не обнаружено")
-        self.post.assert_not_awaited()
+        self.loader.assert_not_called()
 
     async def test_telegram_chat_and_document(self):
         bot = Mock(spec=Bot)
@@ -106,7 +107,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         bot.get_file.assert_awaited_once()
         bot.send_message.assert_awaited_once()
         self.assertEqual(bot.send_message.await_args.kwargs["chat_id"], 123)
-        self.post.assert_not_awaited()
+        self.loader.assert_not_called()
 
     async def test_invalid_uploads(self):
         self.assertIn("заголовки", await self.reply(incoming(b"date")))
@@ -120,14 +121,14 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         update = incoming(SAMPLE)
         update.message.document.get_file.side_effect = TelegramError("unavailable")
         self.assertIn("скачать", await self.reply(update))
-        self.post.assert_not_awaited()
+        self.loader.assert_not_called()
 
     async def test_broken_or_unreliable_ai(self):
         data = (HEADER + rows(last="10,100,20,90")).encode()
-        self.post.side_effect = [
-            httpx.ReadTimeout("timeout"), response({}), response({"item_0": "Убыток 50%."}),
+        self.generate.side_effect = [
+            RuntimeError("model error"), response({}), response({"item_0": "Убыток 50%."}),
             response({"item_0": "Проверьте срок поставки."}),
-            httpx.Response(429, request=httpx.Request("POST", "https://example.invalid")),
+            {"choices": [{"message": {"content": "{"}}], "usage": {"prompt_tokens": 5, "completion_tokens": 1}},
         ]
         with self.assertLogs("summary", "WARNING"):
             for _ in range(5):
@@ -137,7 +138,15 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(FALLBACK_NOTE, text)
                 self.assertNotIn("50%", text)
 
+    async def test_missing_model(self):
+        self.loader.side_effect = FileNotFoundError("missing")
+        with self.assertLogs("summary", "WARNING"):
+            text = await self.reply(incoming(SAMPLE))
+        self.assertIn(FALLBACK_NOTE, text)
+        self.assertEqual(text.count("•"), 3)
+        self.assertIn("Проверьте срок ближайшей поставки.", text)
+
     async def test_oversize_summary(self):
         data = HEADER + "".join(rows(sku=str(i), last="6,100,20,0") for i in range(60))
         self.assertEqual(await self.reply(incoming(data.encode())), TOO_LONG)
-        self.post.assert_not_awaited()
+        self.loader.assert_not_called()

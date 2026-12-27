@@ -1,5 +1,6 @@
 """Запуск из CMD командой python bot.py."""
 
+import asyncio
 import logging
 import os
 from time import perf_counter
@@ -14,7 +15,7 @@ from summary import summarize
 LOG = logging.getLogger(__name__)
 HELP = ("Пришлите один файл .csv в UTF-8 до 1 МБ за три последовательных дня. "
         "Первая строка — date,sku,orders,revenue,ad_spend,stock. "
-        "Для рекомендаций отклонения без артикулов отправляются в OpenAI.")
+        "Рекомендации рассчитываются локально на компьютере с ботом.")
 
 
 async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -35,7 +36,7 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         remote = await doc.get_file()
         data = await remote.download_as_bytearray()
         report = analyze(data)
-        answer = await summarize(report, context.bot_data["api_key"])
+        answer = await asyncio.to_thread(summarize, report)
     except CsvError as exc:
         answer = str(exc)
     except TelegramError:
@@ -61,12 +62,11 @@ def main() -> None:
         logging.getLogger(name).setLevel(logging.CRITICAL)
 
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    key = os.getenv("OPENAI_API_KEY", "").strip()
-    if not token or not key:
-        raise SystemExit("Задайте TELEGRAM_BOT_TOKEN и OPENAI_API_KEY в окружении.")
+    if not token:
+        raise SystemExit("Задайте TELEGRAM_BOT_TOKEN в окружении.")
     try:
         app = Application.builder().token(token).post_init(ready).build()
-        app.bot_data.update(api_key=key, allowed_user=os.getenv("TELEGRAM_USER_ID", "").strip())
+        app.bot_data["allowed_user"] = os.getenv("TELEGRAM_USER_ID", "").strip()
         app.add_handler(MessageHandler(
             filters.UpdateType.MESSAGE & (filters.Document.ALL | filters.TEXT), handle
         ))
